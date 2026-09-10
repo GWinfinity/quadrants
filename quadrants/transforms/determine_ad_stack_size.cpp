@@ -351,13 +351,13 @@ std::unique_ptr<SizeExpr> expr_max(std::unique_ptr<SizeExpr> a, std::unique_ptr<
   return SizeExpr::make_binary(SizeExpr::Kind::Max, std::move(a), std::move(b));
 }
 
-// No `Mul` in the strict-minimum `SizeExpr` grammar. For the common nested-loop shape
-// `const_inner * field_load_outer` we materialize `field_load + field_load + ...` via `Add` - a
-// functionally identical upper bound that stays inside the grammar. Two non-const factors is a
-// compile error (returns nullptr): nested field-load-bounded loops are out of scope for this pass.
-// The const-factor cap keeps the resulting tree small; a factor larger than `kMaxReplicate` is
-// rejected rather than blowing up the `SizeExpr` allocation.
-constexpr int64_t kMaxReplicate = 1024;
+// The `SizeExpr` grammar carries a dynamic `Mul` node, and both the host evaluator and the device
+// bytecode interpreter support it, so a const-factor product is emitted as `Mul` instead of being
+// replicated into an `Add` chain. Replicating `field_load + field_load + ...` up to `kMaxReplicate`
+// times produced trees with thousands of nodes; every one of those copies re-enumerates the same
+// nested `MaxOverRange` domains at launch time, so the host-side evaluation cost grew as
+// O(replicated_nodes * enumeration_product) and stalled real kernels for minutes inside
+// `evaluate_adstack_size_expr`. A `Mul` node keeps the tree linear in the enclosing-loop count.
 
 std::unique_ptr<SizeExpr> expr_mul(std::unique_ptr<SizeExpr> a, std::unique_ptr<SizeExpr> b) {
   if (a->kind == SizeExpr::Kind::Const && b->kind == SizeExpr::Kind::Const) {
@@ -380,16 +380,7 @@ std::unique_ptr<SizeExpr> expr_mul(std::unique_ptr<SizeExpr> a, std::unique_ptr<
   if (factor == 1) {
     return b;
   }
-  if (factor > kMaxReplicate) {
-    // Large const factor with a non-const sibling: replicating via `Add` would blow up the tree, so fall
-    // back to a dynamic `Mul` instead of refusing the bound outright.
-    return SizeExpr::make_binary(SizeExpr::Kind::Mul, std::move(a), std::move(b));
-  }
-  auto result = b->clone();
-  for (int64_t i = 1; i < factor; ++i) {
-    result = expr_add(std::move(result), b->clone());
-  }
-  return result;
+  return SizeExpr::make_binary(SizeExpr::Kind::Mul, std::move(a), std::move(b));
 }
 
 std::unique_ptr<SizeExpr> build_value_expr(Stmt *stmt, IRNode *root, int32_t *var_id_counter);
@@ -735,6 +726,18 @@ std::unique_ptr<SizeExpr> build_value_expr(Stmt *stmt, IRNode *root, int32_t *va
         if (wrap.loop != nullptr) {
           begin_e = resolve_loop_begin_lower_bound(wrap.loop);
           end_e = resolve_loop_end(wrap.loop, root, var_id_counter);
+          // A multi-dimensional `qd.ndrange(M, N)` loop lowers to ONE flat range-for over `[0, M*N)` with
+          // per-dimension `LoopIndexStmt`s. Using the flat loop's `[begin, end)` as the enumeration domain of a
+          // dim >= 1 index massively over-approximates its true domain `idx < shape_along_axis(axis)` - for the
+          // batch axis of an `(S, B)` field with `B = 1` the bound grows from 1 to `M`, and the launch-time
+          // evaluator then reads the field out of bounds while enumerating the range. Any valid field read
+          // satisfies `idx < shape_along_axis(axis)`, so capping the range end at the axis shape is sound.
+          {
+            int dim = ptr->snode->shape_along_axis(wrap.snode_axis);
+            if (dim > 0 && end_e->kind == SizeExpr::Kind::Const && end_e->const_value > dim) {
+              end_e = SizeExpr::make_const(dim);
+            }
+          }
         } else {
           int dim = ptr->snode->shape_along_axis(wrap.snode_axis);
           if (dim <= 0) {
@@ -848,6 +851,15 @@ std::unique_ptr<SizeExpr> build_value_expr(Stmt *stmt, IRNode *root, int32_t *va
         }
       }
       std::unique_ptr<SizeExpr> result = SizeExpr::make_field_load(leaf_snode, std::move(idx_values));
+      // Axis position of each pending wrap's variable within the retained index list: the axis shape caps the
+      // wrap's enumeration range the same way as in the `GlobalPtrStmt` handler above - a flat multi-dimensional
+      // ndrange range-for must not widen a dim >= 1 index's domain to the whole flat product `M*N`.
+      std::unordered_map<int32_t, int> wrap_axis;
+      for (int p = 0; p < static_cast<int>(idx_values.size()); ++p) {
+        if (idx_values[p] < 0) {
+          wrap_axis[static_cast<int32_t>(-(idx_values[p] + 1))] = p;
+        }
+      }
       // Wrap innermost-first so a nested field-load inside another expression still composes correctly: the
       // outer-most wrap ends up at the root of the returned tree, so each `BoundVariable` is bound by the
       // enclosing iteration during evaluation.
@@ -859,6 +871,13 @@ std::unique_ptr<SizeExpr> build_value_expr(Stmt *stmt, IRNode *root, int32_t *va
         auto end_e = resolve_range_for_end(range_for, root, var_id_counter);
         if (!begin_e || !end_e) {
           return nullptr;
+        }
+        {
+          int axis = wrap_axis.count(var_id) ? wrap_axis[var_id] : -1;
+          int dim = (axis >= 0) ? leaf_snode->shape_along_axis(axis) : -1;
+          if (dim > 0 && end_e->kind == SizeExpr::Kind::Const && end_e->const_value > dim) {
+            end_e = SizeExpr::make_const(dim);
+          }
         }
         result =
             SizeExpr::make_max_over_range(var_id, std::move(begin_e), std::move(end_e), std::move(result), range_for);

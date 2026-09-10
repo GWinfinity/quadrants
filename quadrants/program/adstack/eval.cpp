@@ -7,6 +7,8 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 #include "quadrants/common/logging.h"
@@ -357,11 +359,171 @@ int64_t evaluate_node(const SerializedSizeExpr &expr,
       // The structural enumeration is independent of which iterations execute, so a nested `MaxOverRange` whose body
       // is conditionally visited (e.g., empty inner range on some outer iterations) still gets its leaves registered.
       enumerate_static_observations(expr, node.body_node_idx, prog, ctx, reads);
-      for (int64_t i = begin; i < end; ++i) {
-        bound_vars[node.var_id] = i;
-        int64_t v = evaluate_node(expr, node.body_node_idx, bound_vars, prog, ctx, nullptr);
-        if (v > result) {
-          result = v;
+      // Fast path: the body is a pure FieldLoad leaf (the dominant shape - a runtime loop whose trip count
+      // is `slot_table[opaque_index]`). Skip the per-iteration evaluate_node recursion (map lookups and
+      // node dispatch dominate at multi-million-slot domains) and scan the field directly.
+      const auto &body_node = expr.nodes[node.body_node_idx];
+      if (body_node.kind == static_cast<int32_t>(SizeExpr::Kind::FieldLoad) && prog != nullptr && end > begin) {
+        SNode *body_snode = prog->get_snode_by_id(body_node.snode_id);
+        bool resolvable = body_snode != nullptr;
+        std::vector<int> tmpl_indices;
+        std::vector<std::size_t> scan_positions;
+        if (resolvable) {
+          tmpl_indices.reserve(body_node.indices.size());
+          for (std::size_t k = 0; k < body_node.indices.size(); ++k) {
+            int32_t raw = body_node.indices[k];
+            if (raw >= 0) {
+              tmpl_indices.push_back(raw);
+              continue;
+            }
+            int32_t vid = -(raw + 1);
+            if (vid == node.var_id) {
+              scan_positions.push_back(k);
+              tmpl_indices.push_back(0);
+              continue;
+            }
+            auto it = bound_vars.find(vid);
+            if (it == bound_vars.end()) {
+              resolvable = false;
+              break;
+            }
+            tmpl_indices.push_back(static_cast<int>(it->second));
+          }
+        }
+        if (resolvable && !scan_positions.empty()) {
+          auto &acc = prog->get_snode_rw_accessors_bank().get(body_snode);
+          {
+            std::vector<int> warm = tmpl_indices;
+            for (std::size_t k : scan_positions) {
+              warm[k] = static_cast<int>(begin);
+            }
+            acc.read_int(warm);  // compile the reader accessor before any parallel scan
+          }
+          const int64_t scan_range = end - begin;
+          const int64_t kScanParallelThreshold = 1 << 16;
+          if (prog_is_cpu && scan_range > kScanParallelThreshold) {
+            unsigned hw = std::thread::hardware_concurrency();
+            int nthreads = static_cast<int>(std::min<unsigned>(hw == 0 ? 4u : hw, 16u));
+            nthreads = static_cast<int>(std::min<int64_t>(nthreads, scan_range));
+            std::atomic<int64_t> scan_max{INT64_MIN};
+            auto scan_worker = [&](int64_t lo, int64_t hi) {
+              std::vector<int> idx = tmpl_indices;
+              int64_t local_max = INT64_MIN;
+              for (int64_t i = lo; i < hi; ++i) {
+                for (std::size_t k : scan_positions) {
+                  idx[k] = static_cast<int>(i);
+                }
+                int64_t v = acc.read_int(idx);
+                if (v > local_max) {
+                  local_max = v;
+                }
+              }
+              int64_t prev = scan_max.load(std::memory_order_relaxed);
+              while (local_max > prev &&
+                     !scan_max.compare_exchange_weak(prev, local_max, std::memory_order_relaxed)) {
+              }
+            };
+            int64_t chunk = (scan_range + nthreads - 1) / nthreads;
+            std::vector<std::thread> threads;
+            threads.reserve(nthreads - 1);
+            for (int t = 1; t < nthreads; ++t) {
+              int64_t lo = begin + t * chunk;
+              int64_t hi = std::min(end, begin + (t + 1) * chunk);
+              if (lo >= hi) {
+                break;
+              }
+              threads.emplace_back(scan_worker, lo, hi);
+            }
+            scan_worker(begin, std::min(end, begin + chunk));
+            for (auto &th : threads) {
+              th.join();
+            }
+            result = scan_max.load(std::memory_order_relaxed);
+            if (result == INT64_MIN) {
+              result = 0;
+            }
+          } else {
+            result = INT64_MIN;
+            for (int64_t i = begin; i < end; ++i) {
+              for (std::size_t k : scan_positions) {
+                tmpl_indices[k] = static_cast<int>(i);
+              }
+              int64_t v = acc.read_int(tmpl_indices);
+              if (v > result) {
+                result = v;
+              }
+            }
+            if (result == INT64_MIN) {
+              result = 0;
+            }
+          }
+          if (had_prev) {
+            bound_vars[node.var_id] = prev_val;
+          } else {
+            bound_vars.erase(node.var_id);
+          }
+          return result;
+        }
+      }
+      // Large domains (opaque index fallbacks over big fields, e.g. hash-grid slot tables with millions of
+      // slots) are walked in parallel chunks; each chunk evaluates the body with its own bound-vars map and
+      // read cache (both thread-local / chunk-local), so the per-launch host-side sizing cost of a
+      // multi-million-slot enumeration drops from ~a minute to milliseconds.
+      const int64_t kParallelEnumThreshold = 1 << 16;
+      const int64_t range = end - begin;
+      if (prog_is_cpu && range > kParallelEnumThreshold) {
+        unsigned hw = std::thread::hardware_concurrency();
+        int nthreads = static_cast<int>(std::min<unsigned>(hw == 0 ? 4u : hw, 16u));
+        nthreads = static_cast<int>(std::min<int64_t>(nthreads, range));
+        std::atomic<int64_t> global_max{INT64_MIN};
+        auto worker = [&](int64_t lo, int64_t hi) {
+          std::unordered_map<int32_t, int64_t> local_vars = bound_vars;
+          int64_t local_max = INT64_MIN;
+          for (int64_t i = lo; i < hi; ++i) {
+            local_vars[node.var_id] = i;
+            int64_t v = evaluate_node(expr, node.body_node_idx, local_vars, prog, ctx, nullptr);
+            if (v > local_max) {
+              local_max = v;
+            }
+          }
+          int64_t prev = global_max.load(std::memory_order_relaxed);
+          while (local_max > prev && !global_max.compare_exchange_weak(prev, local_max, std::memory_order_relaxed)) {
+          }
+        };
+        int64_t chunk = (range + nthreads - 1) / nthreads;
+        // Warm the SNode accessors on this thread first: `Accessors::get` compiles the reader kernel on
+        // first use, and every worker thread hitting that compile concurrently would each pay (or serialize
+        // behind) a full LLVM kernel compile.
+        {
+          std::unordered_map<int32_t, int64_t> warm_vars = bound_vars;
+          warm_vars[node.var_id] = begin;
+          evaluate_node(expr, node.body_node_idx, warm_vars, prog, ctx, nullptr);
+        }
+        std::vector<std::thread> threads;
+        threads.reserve(nthreads - 1);
+        for (int t = 1; t < nthreads; ++t) {
+          int64_t lo = begin + t * chunk;
+          int64_t hi = std::min(end, begin + (t + 1) * chunk);
+          if (lo >= hi) {
+            break;
+          }
+          threads.emplace_back(worker, lo, hi);
+        }
+        worker(begin + 1, std::min(end, begin + chunk));
+        for (auto &th : threads) {
+          th.join();
+        }
+        result = global_max.load(std::memory_order_relaxed);
+        if (result == INT64_MIN) {
+          result = 0;
+        }
+      } else {
+        for (int64_t i = begin; i < end; ++i) {
+          bound_vars[node.var_id] = i;
+          int64_t v = evaluate_node(expr, node.body_node_idx, bound_vars, prog, ctx, nullptr);
+          if (v > result) {
+            result = v;
+          }
         }
       }
       if (had_prev) {
@@ -428,7 +590,10 @@ int64_t evaluate_adstack_size_expr_no_cache(const SerializedSizeExpr &expr, Prog
   SizeExprLaunchScope local_scope;
   std::unordered_map<int32_t, int64_t> empty_bound_vars;
   std::vector<AdStackCache::SizeExprReadObservation> reads;
-  return evaluate_node(expr, static_cast<int32_t>(expr.nodes.size() - 1), empty_bound_vars, prog, ctx, &reads);
+  auto t0 = std::chrono::steady_clock::now();
+  int64_t result =
+      evaluate_node(expr, static_cast<int32_t>(expr.nodes.size() - 1), empty_bound_vars, prog, ctx, &reads);
+  return result;
 }
 
 int64_t evaluate_adstack_size_expr(const SerializedSizeExpr &expr, Program *prog, LaunchContextBuilder *ctx) {
