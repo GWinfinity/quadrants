@@ -4,6 +4,7 @@ option(QD_WITH_METAL "Build with the Metal backend" ON)         # wheel-tag: mtl
 option(QD_WITH_CUDA "Build with the CUDA backend" ON)           # wheel-tag: cu
 option(QD_WITH_CUDA_TOOLKIT "Build with the CUDA toolkit" OFF)  # wheel-tag: cutk
 option(QD_WITH_AMDGPU "Build with the AMDGPU backend" OFF)      # wheel-tag: amd
+option(QD_WITH_MUSA "Build with the MUSA backend" OFF)          # wheel-tag: musa
 option(QD_WITH_VULKAN "Build with the Vulkan backend" OFF)      # wheel-tag: vk
 
 # Force symbols to be 'hidden' by default so nothing is exported from the Quadrants
@@ -20,6 +21,10 @@ set(INSTALL_LIB_DIR ${CMAKE_INSTALL_PREFIX}/${QD_PY_INSTALL_ROOT}/_lib)
 
 if (QD_WITH_AMDGPU AND QD_WITH_CUDA)
     message(WARNING "Compiling CUDA and AMDGPU backends simultaneously")
+endif()
+
+if (QD_WITH_MUSA AND (QD_WITH_CUDA OR QD_WITH_AMDGPU))
+    message(WARNING "Compiling MUSA backend alongside CUDA/AMDGPU backends")
 endif()
 
 if(UNIX AND NOT APPLE)
@@ -49,6 +54,10 @@ if (WIN32)
         set(QD_WITH_AMDGPU OFF)
         message(WARNING "AMDGPU backend not supported on Windows. Setting QD_WITH_AMDGPU to OFF.")
     endif()
+    if (QD_WITH_MUSA)
+        set(QD_WITH_MUSA OFF)
+        message(WARNING "MUSA backend not supported on Windows. Setting QD_WITH_MUSA to OFF.")
+    endif()
 endif()
 
 if(QD_WITH_VULKAN)
@@ -71,7 +80,7 @@ file(GLOB QUADRANTS_CORE_SOURCE
     "quadrants/system/*"
     "quadrants/transforms/*"
     "quadrants/transforms/auto_diff/*"
-    "quadrants/platform/cuda/*" "quadrants/platform/amdgpu/*"
+    "quadrants/platform/cuda/*" "quadrants/platform/amdgpu/*" "quadrants/platform/musa/*"
     "quadrants/platform/mac/*" "quadrants/platform/windows/*"
     "quadrants/codegen/*.cpp" "quadrants/codegen/*.h"
     "quadrants/runtime/*.h" "quadrants/runtime/*.cpp"
@@ -91,6 +100,10 @@ if (QD_WITH_AMDGPU)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DQD_WITH_AMDGPU")
   file(GLOB QUADRANTS_AMDGPU_RUNTIME_SOURCE "quadrants/runtime/amdgpu/runtime.cpp")
   list(APPEND TAIHI_CORE_SOURCE ${QUADRANTS_AMDGPU_RUNTIME_SOURCE})
+endif()
+
+if (QD_WITH_MUSA)
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DQD_WITH_MUSA")
 endif()
 
 if (QD_WITH_METAL)
@@ -220,6 +233,17 @@ if(QD_WITH_LLVM)
 
         target_link_libraries(${CORE_LIBRARY_NAME} PRIVATE amdgpu_codegen)
         target_link_libraries(${CORE_LIBRARY_NAME} PRIVATE amdgpu_runtime)
+    endif()
+
+    if (QD_WITH_MUSA)
+        # MUSA is CUDA-compatible at the programming-model level; the backend reuses the NVPTX
+        # LLVM target to emit PTX-like code and loads it through the MUSA driver API.
+        llvm_map_components_to_libnames(llvm_musa_libs NVPTX)
+        add_subdirectory(quadrants/codegen/musa)
+        add_subdirectory(quadrants/runtime/musa)
+
+        target_link_libraries(${CORE_LIBRARY_NAME} PRIVATE musa_codegen)
+        target_link_libraries(${CORE_LIBRARY_NAME} PRIVATE musa_runtime)
     endif()
 
     add_subdirectory(quadrants/codegen/llvm)

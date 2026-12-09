@@ -1,0 +1,98 @@
+#include <memory>
+
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/DynamicLibrary.h"
+#include "llvm/Support/raw_ostream.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/DataLayout.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar.h"
+#include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/IPO.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/StandardInstrumentations.h"
+#include "llvm/Analysis/LoopAnalysisManager.h"
+
+#include "quadrants/rhi/musa/musa_context.h"
+#include "quadrants/rhi/musa/musa_driver.h"
+#include "quadrants/jit/jit_session.h"
+#include "quadrants/util/lang_util.h"
+#include "quadrants/program/program.h"
+#include "quadrants/system/timer.h"
+#include "quadrants/util/file_sequence_writer.h"
+#include "quadrants/runtime/musa/binary_cache.h"
+#include "quadrants/program/program_impl.h"
+
+#define QD_RUNTIME_HOST
+#include "quadrants/program/context.h"
+#undef QD_RUNTIME_HOST
+
+namespace quadrants::lang {
+
+#if defined(QD_WITH_MUSA)
+class JITModuleMUSA : public JITModule {
+ private:
+  void *module_;
+
+ public:
+  explicit JITModuleMUSA(void *module);
+  void *lookup_function(const std::string &name) override;
+  void call(const std::string &name,
+            const std::vector<void *> &arg_pointers,
+            const std::vector<int> &arg_sizes) override;
+  void launch(const std::string &name,
+              std::size_t grid_dim,
+              std::size_t block_dim,
+              std::size_t dynamic_shared_mem_bytes,
+              const std::vector<void *> &arg_pointers,
+              const std::vector<int> &arg_sizes) override;
+  bool direct_dispatch() const override;
+};
+
+class JITSessionMUSA : public JITSession {
+ public:
+  llvm::DataLayout data_layout;
+
+  JITSessionMUSA(QuadrantsLLVMContext *tlctx,
+                 const CompileConfig &config,
+                 llvm::DataLayout data_layout,
+                 ProgramImpl *program_impl);
+  JITModule *add_module(std::unique_ptr<llvm::Module> M, int max_reg, bool cache = false) override;
+  llvm::DataLayout get_data_layout() override;
+
+ private:
+  class Finalizer : public ProgramImpl::NeedsFinalizing {
+   public:
+    explicit Finalizer(MusaBinaryCache *binary_cache) : binary_cache_(binary_cache) {
+    }
+    void finalize() override {
+      binary_cache_->dump();
+    }
+    ~Finalizer() override = default;
+
+   private:
+    MusaBinaryCache *binary_cache_;
+  };
+
+  std::string compile_module_to_binary(std::unique_ptr<llvm::Module> &module);
+  std::unique_ptr<MusaBinaryCache> binary_cache_;
+  ProgramImpl *program_impl_;
+  std::unique_ptr<Finalizer> finalizer_;
+  const CompileConfig &config_;
+};
+
+#endif
+
+std::unique_ptr<JITSession> create_llvm_jit_session_musa(QuadrantsLLVMContext *tlctx,
+                                                         const CompileConfig &config,
+                                                         Arch arch,
+                                                         ProgramImpl *program_impl);
+
+}  // namespace quadrants::lang

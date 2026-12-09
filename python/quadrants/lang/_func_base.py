@@ -85,6 +85,7 @@ MAX_ARG_NUM = 512
 _FLOAT, _INT, _UINT, _QD_ARRAY, _QD_ARRAY_WITH_GRAD = KernelBatchedArgType
 _ARG_EMPTY = inspect.Parameter.empty
 _arch_cuda = _qd_core.Arch.cuda
+_arch_musa = _qd_core.Arch.musa
 _is_cpython = sys.implementation.name == "cpython"
 
 # PERF: Frozen-dataclass dispatch caching.
@@ -749,10 +750,17 @@ class FuncBase:
                             "passing it into quadrants kernel."
                         )
                     quadrants_arch = impl.current_cfg().arch
-                    # PyTorch uses the "cuda" device spelling for both CUDA and HIP tensors. Both GPU contexts use
-                    # device 0; tensors from other GPU devices must retain the CPU staging/copy-back path.
-                    torch_gpu_arch = _qd_core.Arch.amdgpu if torch.version.hip else _arch_cuda
-                    direct_gpu = v.device.type == "cuda" and quadrants_arch == torch_gpu_arch and v.device.index == 0
+                    # PyTorch uses the "cuda" device spelling for CUDA and HIP tensors, and "musa" for torch_musa.
+                    # Each GPU context uses device 0; tensors from other GPU devices must retain the CPU
+                    # staging/copy-back path.
+                    torch_gpu_arch = (
+                        _qd_core.Arch.amdgpu if torch.version.hip else
+                        (_arch_musa if v.device.type == "musa" else _arch_cuda)
+                    )
+                    direct_gpu = (
+                        v.device.type in ("cuda", "musa") and quadrants_arch == torch_gpu_arch
+                        and v.device.index == 0
+                    )
 
                     # FIXME: only allocate when launching grad kernel
                     if v.requires_grad and v.grad is None:

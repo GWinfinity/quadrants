@@ -12,6 +12,9 @@
 #if defined(QD_WITH_AMDGPU)
 #include "quadrants/codegen/amdgpu/codegen_amdgpu.h"
 #endif
+#if defined(QD_WITH_MUSA)
+#include "quadrants/codegen/musa/codegen_musa.h"
+#endif
 #include "quadrants/system/timer.h"
 #include "quadrants/ir/analysis.h"
 #include "quadrants/ir/statements.h"
@@ -44,6 +47,12 @@ std::unique_ptr<KernelCodeGen> KernelCodeGen::create(const CompileConfig &compil
   } else if (arch == Arch::amdgpu) {
 #if defined(QD_WITH_AMDGPU)
     return std::make_unique<KernelCodeGenAMDGPU>(compile_config, kernel, ir, tlctx);
+#else
+    QD_NOT_IMPLEMENTED
+#endif
+  } else if (arch == Arch::musa) {
+#if defined(QD_WITH_MUSA)
+    return std::make_unique<KernelCodeGenMUSA>(compile_config, kernel, ir, tlctx);
 #else
     QD_NOT_IMPLEMENTED
 #endif

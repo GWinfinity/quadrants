@@ -40,7 +40,7 @@ __asm__(".symver powf,powf@GLIBC_2.2.5");
 __asm__(".symver expf,expf@GLIBC_2.2.5");
 #endif
 
-#if ARCH_cuda || ARCH_amdgpu
+#if ARCH_cuda || ARCH_amdgpu || ARCH_musa
 extern "C" {
 
 void __assertfail(const char *message, const char *file, i32 line, const char *function, std::size_t charSize);
@@ -80,7 +80,7 @@ i64 cpu_clock_i64() {
 void system_mem_fence() {
 }
 
-#if ARCH_cuda
+#if ARCH_cuda || ARCH_musa
 void cuda_vprintf(Ptr format, Ptr arg);
 #endif
 
@@ -274,7 +274,7 @@ void quadrants_assert_runtime(LLVMRuntime *runtime, u1 test, const char *msg);
 #define QD_ASSERT(x) QD_ASSERT_INFO(x, #x)
 
 void ___stubs___() {
-#if ARCH_cuda
+#if ARCH_cuda || ARCH_musa
   cuda_vprintf(nullptr, nullptr);
   cuda_clock_i64();
 #endif
@@ -646,8 +646,8 @@ void quadrants_assert_format(LLVMRuntime *runtime, u1 test, const char *format, 
       }
     });
   }
-#if ARCH_cuda
-  // Kill this CUDA thread.
+#if ARCH_cuda || ARCH_musa
+  // Kill this CUDA / MUSA thread.
   asm("exit;");
 #elif ARCH_amdgpu
   asm("S_ENDPGM");
@@ -675,7 +675,7 @@ i32 quadrants_assert_format_ctx(RuntimeContext *context,
                                 int num_arguments,
                                 uint64 *arguments) {
   quadrants_assert_format(context->runtime, test, format, num_arguments, arguments);
-#if !ARCH_cuda && !ARCH_amdgpu
+#if !ARCH_cuda && !ARCH_amdgpu && !ARCH_musa
   if (enable_assert && test == 0) {
     context->cpu_assert_failed = 1;
     return 1;
@@ -763,20 +763,20 @@ Ptr LLVMRuntime::allocate_from_reserved_memory(PreallocatedMemoryChunk &memory_c
     }
   });
   if (!success) {
-#if ARCH_cuda
+#if ARCH_cuda || ARCH_musa
     // Here unfortunately we have to rely on a native CUDA assert failure to
     // halt the whole grid. Using a quadrants_assert_runtime will not finish the
     // whole kernel execution immediately.
     if (sized_by_device_memory_config(memory_chunk)) {
       __assertfail(
-          "Out of CUDA pre-allocated memory.\n"
+          "Out of CUDA/MUSA pre-allocated memory.\n"
           "Consider using qd.init(device_memory_fraction=0.9) or "
           "qd.init(device_memory_GB=4) to allocate more"
           " GPU memory",
           "Quadrants JIT", 0, "allocate_from_reserved_memory", 1);
     } else {
       __assertfail(
-          "Out of CUDA pre-allocated memory for runtime objects.\n"
+          "Out of CUDA/MUSA pre-allocated memory for runtime objects.\n"
           "This chunk is sized from the runtime's own requirements: "
           "qd.init(device_memory_fraction=...) and qd.init(device_memory_GB=...) "
           "size a different chunk and will not help",
@@ -979,6 +979,10 @@ int32 cttz_i32(i32 val) {
 }
 
 int32 cuda_compute_capability() {
+  return 0;
+}
+
+int32 musa_compute_capability() {
   return 0;
 }
 
@@ -1349,6 +1353,65 @@ int32 cuda_ballot_i32(int32 predicate) {
   return cuda_ballot_sync(UINT32_MAX, (bool)predicate);
 }
 
+// MUSA-specific stubs: codegen_musa.cpp emits these names. They delegate to the
+// CUDA-compatible helpers above and are patched to NVPTX intrinsics in
+// llvm_context.cpp when ARCH_musa is active.
+int32 musa_ballot_i32(int32 predicate) {
+  return cuda_ballot_i32(predicate);
+}
+
+i32 musa_lane_id() {
+  return cuda_lane_id();
+}
+
+i32 musa_shuffle_i32(i32 index, i32 value) {
+  return cuda_shuffle_i32(index, value);
+}
+
+f32 musa_shuffle_f32(i32 index, f32 value) {
+  return cuda_shuffle_f32(index, value);
+}
+
+i64 musa_shuffle_i64(i32 index, i64 value) {
+  return cuda_shuffle_i64(index, value);
+}
+
+f64 musa_shuffle_f64(i32 index, f64 value) {
+  return cuda_shuffle_f64(index, value);
+}
+
+i32 musa_shuffle_down_i32(i32 offset, i32 value) {
+  return cuda_shuffle_down_i32(offset, value);
+}
+
+f32 musa_shuffle_down_f32(i32 offset, f32 value) {
+  return cuda_shuffle_down_f32(offset, value);
+}
+
+i64 musa_shuffle_down_i64(i32 offset, i64 value) {
+  return cuda_shuffle_down_i64(offset, value);
+}
+
+f64 musa_shuffle_down_f64(i32 offset, f64 value) {
+  return cuda_shuffle_down_f64(offset, value);
+}
+
+i32 musa_shuffle_up_i32(i32 offset, i32 value) {
+  return cuda_shuffle_up_i32(offset, value);
+}
+
+f32 musa_shuffle_up_f32(i32 offset, f32 value) {
+  return cuda_shuffle_up_f32(offset, value);
+}
+
+i64 musa_shuffle_up_i64(i32 offset, i64 value) {
+  return cuda_shuffle_up_i64(offset, value);
+}
+
+f64 musa_shuffle_up_f64(i32 offset, f64 value) {
+  return cuda_shuffle_up_f64(offset, value);
+}
+
 int32 cuda_ballot_sync_i32(u32 mask, int32 predicate) {
   return cuda_ballot_sync(mask, (bool)predicate);
 }
@@ -1493,7 +1556,7 @@ void element_listgen_root(LLVMRuntime *runtime, StructMeta *parent, StructMeta *
   auto parent_lookup_element = parent->lookup_element;
   auto child_get_num_elements = child->get_num_elements;
   auto child_from_parent_element = child->from_parent_element;
-#if ARCH_cuda || ARCH_amdgpu
+#if ARCH_cuda || ARCH_amdgpu || ARCH_musa
   // All blocks share the only root container, which has only one child
   // container.
   // Each thread processes a subset of the child container for more parallelism.
@@ -1540,7 +1603,7 @@ void element_listgen_nonroot(LLVMRuntime *runtime, StructMeta *parent, StructMet
   auto parent_lookup_element = parent->lookup_element;
   auto child_get_num_elements = child->get_num_elements;
   auto child_from_parent_element = child->from_parent_element;
-#if ARCH_cuda || ARCH_amdgpu
+#if ARCH_cuda || ARCH_amdgpu || ARCH_musa
   // Each block processes a slice of a parent container
   int i_start = block_idx();
   int i_step = grid_dim();
@@ -1631,7 +1694,7 @@ void parallel_struct_for(RuntimeContext *context,
                          int num_threads) {
   auto list = (context->runtime)->element_lists[snode_id];
   auto list_tail = list->size();
-#if ARCH_cuda || ARCH_amdgpu
+#if ARCH_cuda || ARCH_amdgpu || ARCH_musa
   int i = block_idx();
   // Note: CUDA requires compile-time constant local array sizes.
   // We use "1" here and modify it during codegen to tls_buffer_size.
@@ -1902,7 +1965,7 @@ i32 global_block_idx(RuntimeContext *context) {
 }
 
 i32 linear_thread_idx(RuntimeContext *context) {
-#if ARCH_cuda || ARCH_amdgpu
+#if ARCH_cuda || ARCH_amdgpu || ARCH_musa
   return block_idx() * block_dim() + thread_idx();
 #else
   return context->cpu_thread_id;
@@ -2107,7 +2170,7 @@ struct printf_helper {
 
 template <typename... Args>
 void quadrants_printf(LLVMRuntime *runtime, const char *format, Args &&...args) {
-#if ARCH_cuda
+#if ARCH_cuda || ARCH_musa
   printf_helper helper;
   helper.push_back(std::forward<Args>(args)...);
   cuda_vprintf((Ptr)format, helper.ptr());

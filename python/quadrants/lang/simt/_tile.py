@@ -505,7 +505,7 @@ class _TileProxy:
         arch = impl.current_cfg().arch
         if arch in (qd.cpu, qd.x64, getattr(qd, "arm64", None)):
             raise QuadrantsSyntaxError(
-                f"Tile{self._N}x{self._N} requires a GPU backend (cuda, metal, vulkan, amdgpu). "
+                f"Tile{self._N}x{self._N} requires a GPU backend (cuda, metal, vulkan, amdgpu, musa). "
                 f"Current arch is {arch}."
             )
         if dtype is None:

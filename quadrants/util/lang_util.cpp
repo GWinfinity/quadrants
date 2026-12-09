@@ -26,6 +26,14 @@ std::string get_custom_cuda_library_path() {
   return path;
 }
 
+std::string get_custom_musa_library_path() {
+  // MUSA runtime bitcode path is not yet finalized; returning an empty path
+  // disables the half2 atomic-add fast path and falls back to the generic
+  // LLVM implementation. This will be updated once the MUSA SDK ships a
+  // libdevice-style bitcode file.
+  return "";
+}
+
 std::string runtime_lib_dir() {
   std::string folder;
   if (!compiled_lib_dir.empty()) {

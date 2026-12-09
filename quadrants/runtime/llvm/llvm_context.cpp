@@ -68,6 +68,10 @@
 #include "quadrants/rhi/cuda/cuda_context.h"
 #endif
 
+#if defined(QD_WITH_MUSA)
+#include "quadrants/rhi/musa/musa_context.h"
+#endif
+
 #if defined(QD_WITH_AMDGPU)
 #include "quadrants/rhi/amdgpu/amdgpu_context.h"
 #endif
@@ -111,7 +115,7 @@ QuadrantsLLVMContext::QuadrantsLLVMContext(const CompileConfig &config, Arch arc
     QD_NOT_IMPLEMENTED
 #endif
   } else {
-#if defined(QD_WITH_CUDA)
+#if defined(QD_WITH_CUDA) || defined(QD_WITH_MUSA)
     LLVMInitializeNVPTXTarget();
     LLVMInitializeNVPTXTargetMC();
     LLVMInitializeNVPTXTargetInfo();
@@ -296,7 +300,7 @@ std::unique_ptr<llvm::Module> QuadrantsLLVMContext::clone_runtime_module() {
 std::unique_ptr<llvm::Module> QuadrantsLLVMContext::module_from_file(const std::string &file) {
   auto ctx = get_this_thread_context();
   std::unique_ptr<llvm::Module> module = module_from_bitcode_file(fmt::format("{}/{}", runtime_lib_dir(), file), ctx);
-  if (arch_ == Arch::cuda || arch_ == Arch::amdgpu) {
+  if (arch_ == Arch::cuda || arch_ == Arch::amdgpu || arch_ == Arch::musa) {
     // The runtime bitcode ships with C++ CAS-loop bodies for these (see `runtime_module/atomic.h`); we replace them
     // with single `atomicrmw` instructions here so the GPU backend can lower them to native hardware atomics. The
     // syncscope must match the JIT-time codegen path in `codegen_llvm.cpp`, otherwise on AMDGPU the backend falls back
@@ -459,6 +463,90 @@ std::unique_ptr<llvm::Module> QuadrantsLLVMContext::module_from_file(const std::
       }
 
       // runtime_module->print(llvm::errs(), nullptr);
+    } else if (arch_ == Arch::musa) {
+      module->setTargetTriple(llvm::Triple("nvptx64-nvidia-cuda"));
+
+      strip_nvvmir_version(module.get());
+
+#if defined(QD_WITH_MUSA)
+      // The shared runtime helpers (node_pointer.h / locked_task.h) call the
+      // CUDA-named query, so patch both spellings to the real MUSA capability.
+      for (auto *name : {"musa_compute_capability", "cuda_compute_capability"}) {
+        auto func = module->getFunction(name);
+        if (func) {
+          func->deleteBody();
+          auto bb = llvm::BasicBlock::Create(*ctx, "entry", func);
+          IRBuilder<> builder(*ctx);
+          builder.SetInsertPoint(bb);
+          builder.CreateRet(get_constant(MUSAContext::get_instance().get_compute_capability()));
+          QuadrantsLLVMContext::mark_inline(func);
+        }
+      }
+#endif
+
+      patch_runtime_intrinsic(*module, "thread_idx", Intrinsic::nvvm_read_ptx_sreg_tid_x);
+      patch_runtime_intrinsic(*module, "block_thread_idx", Intrinsic::nvvm_read_ptx_sreg_tid_x);
+      patch_runtime_intrinsic(*module, "block_idx", Intrinsic::nvvm_read_ptx_sreg_ctaid_x);
+      patch_runtime_intrinsic(*module, "block_dim", Intrinsic::nvvm_read_ptx_sreg_ntid_x);
+      patch_runtime_intrinsic(*module, "grid_dim", Intrinsic::nvvm_read_ptx_sreg_nctaid_x);
+      patch_runtime_intrinsic(*module, "block_barrier", Intrinsic::nvvm_barrier_cta_sync_aligned_all, false, {}, {get_constant(0)});
+
+      auto patch_barrier_red = [&](std::string name, Intrinsic::ID intrin, bool result_is_i1) {
+        auto func = module->getFunction(name);
+        if (!func)
+          return;
+        func->deleteBody();
+        auto bb = llvm::BasicBlock::Create(*ctx, "entry", func);
+        IRBuilder<> builder(*ctx);
+        builder.SetInsertPoint(bb);
+        auto *arg = &*func->arg_begin();
+        auto *pred = builder.CreateTrunc(arg, builder.getInt1Ty());
+        llvm::Value *barrier_args[] = {get_constant(0), pred};
+        auto *result = builder.CreateIntrinsic(intrin, ArrayRef<llvm::Type *>{}, barrier_args);
+        if (result_is_i1)
+          builder.CreateRet(builder.CreateZExt(result, builder.getInt32Ty()));
+        else
+          builder.CreateRet(result);
+        QuadrantsLLVMContext::mark_inline(func);
+      };
+      patch_barrier_red("block_barrier_and_i32", Intrinsic::nvvm_barrier_cta_red_and_aligned_all, true);
+      patch_barrier_red("block_barrier_or_i32", Intrinsic::nvvm_barrier_cta_red_or_aligned_all, true);
+      patch_barrier_red("block_barrier_count_i32", Intrinsic::nvvm_barrier_cta_red_popc_aligned_all, false);
+      patch_runtime_intrinsic(*module, "warp_barrier", Intrinsic::nvvm_bar_warp_sync, false);
+      patch_runtime_intrinsic(*module, "block_mem_fence", Intrinsic::nvvm_membar_cta, false);
+      patch_runtime_intrinsic(*module, "grid_mem_fence", Intrinsic::nvvm_membar_gl, false);
+      patch_runtime_intrinsic(*module, "system_mem_fence", Intrinsic::nvvm_membar_sys, false);
+
+      // MUSA-specific ballot/lane. The shuffle stubs in runtime.cpp delegate to
+      // the CUDA-named shfl helpers; patch those helpers to NVPTX intrinsics so
+      // the MUSA-named wrappers inline away.
+      patch_runtime_intrinsic(*module, "musa_ballot_i32", Intrinsic::nvvm_vote_ballot);
+      patch_runtime_intrinsic(*module, "musa_lane_id", Intrinsic::nvvm_read_ptx_sreg_laneid);
+
+      patch_runtime_intrinsic(*module, "cuda_shfl_sync_i32", Intrinsic::nvvm_shfl_sync_idx_i32);
+      patch_runtime_intrinsic(*module, "cuda_shfl_down_sync_i32", Intrinsic::nvvm_shfl_sync_down_i32);
+      patch_runtime_intrinsic(*module, "cuda_shfl_up_sync_i32", Intrinsic::nvvm_shfl_sync_up_i32);
+
+      // Mark all MUSA shuffle wrappers inline so they collapse to the patched
+      // CUDA shfl helpers above.
+      {
+        for (auto *name : {"musa_shuffle_i32", "musa_shuffle_f32", "musa_shuffle_i64", "musa_shuffle_f64",
+                           "musa_shuffle_down_i32", "musa_shuffle_down_f32", "musa_shuffle_down_i64",
+                           "musa_shuffle_down_f64", "musa_shuffle_up_i32", "musa_shuffle_up_f32",
+                           "musa_shuffle_up_i64", "musa_shuffle_up_f64"}) {
+          auto func = module->getFunction(name);
+          if (func) {
+            QuadrantsLLVMContext::mark_inline(func);
+          }
+        }
+      }
+
+      patch_runtime_intrinsic(*module, "ctlz_i32", Intrinsic::ctlz, true, {llvm::Type::getInt32Ty(*ctx)}, {get_constant(false)});
+      patch_runtime_intrinsic(*module, "cttz_i32", Intrinsic::cttz, true, {llvm::Type::getInt32Ty(*ctx)}, {get_constant(false)});
+
+      link_module_with_cuda_libdevice(module);
+
+      // runtime_module->print(llvm::errs(), nullptr);
     }
 
 #ifdef QD_WITH_AMDGPU
@@ -600,7 +688,7 @@ std::unique_ptr<llvm::Module> QuadrantsLLVMContext::module_from_file(const std::
     }
   }
 
-  if (arch_ == Arch::cuda) {
+  if (arch_ == Arch::cuda || arch_ == Arch::musa) {
     strip_nvvmir_version(module.get());
   }
 
@@ -624,7 +712,7 @@ void QuadrantsLLVMContext::link_module_with_custom_cuda_library(std::unique_ptr<
 
 void QuadrantsLLVMContext::link_module_with_cuda_libdevice(std::unique_ptr<llvm::Module> &module) {
   QD_AUTO_PROF
-  QD_ASSERT(arch_ == Arch::cuda);
+  QD_ASSERT(arch_ == Arch::cuda || arch_ == Arch::musa);
 
   auto libdevice_module = module_from_bitcode_file(libdevice_path(), get_this_thread_context());
 
@@ -961,7 +1049,7 @@ auto make_slim_libdevice = [](const std::vector<std::string> &args) {
 };
 
 void QuadrantsLLVMContext::init_runtime_module(llvm::Module *runtime_module) {
-  if (config_.arch == Arch::cuda) {
+  if (config_.arch == Arch::cuda || config_.arch == Arch::musa) {
     for (auto &f : *runtime_module) {
       bool is_kernel = false;
       const std::string func_name = f.getName().str();
@@ -1131,7 +1219,7 @@ llvm::DataLayout QuadrantsLLVMContext::get_data_layout(Arch arch) {
       QD_ERROR("LLVM TargetMachineBuilder has failed when getting data layout.");
     }
     return *expected_data_layout;
-  } else if (arch == Arch::cuda) {
+  } else if (arch == Arch::cuda || arch == Arch::musa) {
     return llvm::DataLayout(
         "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-i128:128:128-"
         "f32:32:32-f64:64:64-v16:16:16-v32:32:32-v64:64:64-v128:128:128-n16:32:"

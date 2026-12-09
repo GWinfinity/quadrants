@@ -81,6 +81,7 @@ void demote_mesh_statements(IRNode *root, const CompileConfig &config, const Dem
 bool remove_loop_unique(IRNode *root);
 bool remove_range_assumption(IRNode *root);
 bool lower_access(IRNode *root, const CompileConfig &config, const LowerAccessPass::Args &args);
+void lower_continue_for_autodiff(IRNode *root);
 void auto_diff(IRNode *root, const CompileConfig &config, AutodiffMode autodiffMode, bool use_stack = false);
 /**
  * Check whether the kernel obeys the autodiff limitation e.g., gloabl data
@@ -123,6 +124,7 @@ bool demote_atomics(IRNode *root, const CompileConfig &config);
 void reverse_segments(IRNode *root);  // for autograd
 void detect_read_only(IRNode *root);
 void optimize_bit_struct_stores(IRNode *root, const CompileConfig &config, AnalysisManager *amgr);
+void fuse_offloaded_kernels(IRNode *root, const CompileConfig &config);
 
 ENUM_FLAGS(ExternalPtrAccess){NONE = 0, READ = 1, WRITE = 2};
 

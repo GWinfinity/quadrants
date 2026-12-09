@@ -21,24 +21,26 @@ We test the following systems in our CI servers:
 - Metal GPUs
 - AMD GPUs
 - GPUs with Vulkan 1.2 or newer drivers (e.g. Intel Arc)
+- Moore Threads GPUs supported by the MUSA SDK (Linux x64 only)
 
 If you have a newer NVIDIA GPU (above `sm_120`), please [open an issue on the Quadrants repo](https://github.com/Genesis-Embodied-AI/quadrants/issues).
 
 ### Backend / OS matrix
 
-Which backends are available on each supported platform. `qd.cpu` and `qd.vulkan` run on every OS; the other GPU backends are platform-specific because they wrap vendor drivers: CUDA on NVIDIA, ROCm (AMD's GPU software platform) on AMD, and Metal on Apple.
+Which backends are available on each supported platform. `qd.cpu` and `qd.vulkan` run on every OS; the other GPU backends are platform-specific because they wrap vendor drivers: CUDA on NVIDIA, ROCm (AMD's GPU software platform) on AMD, MUSA on Moore Threads GPUs, and Metal on Apple.
 
-| OS \ backend | `qd.cpu` | `qd.cuda` | `qd.amdgpu` | `qd.metal` | `qd.vulkan` |
-| --- | --- | --- | --- | --- | --- |
-| macOS (Apple Silicon) | yes | n/a | n/a | yes | yes |
-| Linux x64 | yes | yes | yes | n/a | yes |
-| Linux ARM64 | yes | no | no | n/a | yes |
-| Windows x86 | yes | yes | no | n/a | yes |
-| Windows ARM64 | yes | no | no | n/a | yes |
+| OS \ backend | `qd.cpu` | `qd.cuda` | `qd.amdgpu` | `qd.musa` | `qd.metal` | `qd.vulkan` |
+| --- | --- | --- | --- | --- | --- | --- |
+| macOS (Apple Silicon) | yes | n/a | n/a | n/a | yes | yes |
+| Linux x64 | yes | yes | yes | yes | n/a | yes |
+| Linux ARM64 | yes | no | no | no | n/a | yes |
+| Windows x86 | yes | yes | no | no | n/a | yes |
+| Windows ARM64 | yes | no | no | no | n/a | yes |
 
 Notes:
 - `qd.cuda` requires an NVIDIA driver and CUDA runtime installed on the host. NVIDIA ships CUDA for Linux ARM64 and Windows ARM64, but quadrants does not support them yet.
 - `qd.amdgpu` requires HIP 6.0 or newer (HIP is AMD's GPU programming interface) and currently wires up the Linux x64 ROCm path only. AMD's GPU toolchain also ships on Windows and on some Linux ARM64 targets, but quadrants does not support them yet. On AMD GPUs, a subgroup is always 64 threads wide, so [`qd.simt.subgroup`](./subgroup.md) primitives operate over 64 lanes on both CDNA (Instinct) and RDNA (Radeon) hardware.
+- `qd.musa` requires a Moore Threads MUSA SDK (the driver ships `libmusa.so`) and a build configured with `-DQD_WITH_MUSA=ON`. It is wired up for Linux x64 only. MUSA subgroups are 32 threads wide.
 - `qd.metal` is only available on Apple hardware and is the recommended GPU backend there.
 - `qd.vulkan` requires Vulkan 1.2 or newer. The Vulkan and Metal backends generate shaders in SPIR-V (an intermediate format for GPU programs), version 1.5 or newer; older targets are unsupported.
 - Quadrants normally detects GPU features and selects the shader format automatically. The `qd.types.DeviceCapability` class provides named constants for GPU features and shader-format versions when code specifies these choices explicitly. If your code uses its removed `spirv_version_1_3` or `spirv_version_1_4` constants, replace them with `qd.types.DeviceCapability.spirv_version_1_5` to select SPIR-V 1.5.

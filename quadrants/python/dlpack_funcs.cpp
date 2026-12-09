@@ -19,6 +19,9 @@
 #include "quadrants/rhi/amdgpu/amdgpu_device.h"
 #include "quadrants/rhi/amdgpu/amdgpu_context.h"
 #endif  // QD_WITH_AMDGPU
+#if QD_WITH_MUSA
+#include "quadrants/rhi/musa/musa_device.h"
+#endif  // QD_WITH_MUSA
 #if QD_WITH_METAL
 #include "quadrants/rhi/metal/metal_device.h"
 #endif  // QD_WITH_METAL
@@ -30,9 +33,10 @@ namespace lang {
 namespace nb = nanobind;
 
 void validate_arch(Arch arch) {
-  if (!arch_is_cpu(arch) && !arch_is_cuda(arch) && !arch_is_metal(arch) && !arch_is_amdgpu(arch)) {
+  if (!arch_is_cpu(arch) && !arch_is_cuda(arch) && !arch_is_metal(arch) && !arch_is_amdgpu(arch) &&
+      !arch_is_musa(arch)) {
     QD_ERROR(
-        "DLPack conversion is only supported on CPU, Metal, CUDA or AMDGPU "
+        "DLPack conversion is only supported on CPU, Metal, CUDA, AMDGPU or MUSA "
         "archs");
   }
 }
@@ -91,6 +95,15 @@ std::tuple<void *, DLDeviceType> get_raw_ptr(Arch arch, Program *program, Device
     raw_ptr = alloc_info.ptr;
   }
 #endif  // QD_WITH_AMDGPU
+#if QD_WITH_MUSA
+  else if (arch_is_musa(arch)) {
+    musa::MusaDevice *musa_device = static_cast<musa::MusaDevice *>(dev_alloc.device);
+    // DLPack does not yet define kDLMUSA; use kDLExtDev as a portable escape hatch.
+    device_type = DLDeviceType::kDLExtDev;
+    musa::MusaDevice::AllocInfo alloc_info = musa_device->get_alloc_info(dev_alloc);
+    raw_ptr = alloc_info.ptr;
+  }
+#endif  // QD_WITH_MUSA
 #if QD_WITH_METAL
   else if (arch_is_metal(arch)) {
     metal::MetalDevice *metal_device = static_cast<metal::MetalDevice *>(dev_alloc.device);

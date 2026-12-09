@@ -13,6 +13,7 @@
 namespace quadrants::lang {
 
 std::string get_custom_cuda_library_path();
+std::string get_custom_musa_library_path();
 
 real get_cpu_frequency();
 

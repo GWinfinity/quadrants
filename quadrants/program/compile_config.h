@@ -80,6 +80,14 @@ struct CompileConfig {
   bool quant_opt_store_fusion{true};
   bool quant_opt_atomic_demotion{true};
 
+  // Experimental, opt-in: fuse adjacent compatible offloaded tasks (same
+  // launch configuration, identical constant bounds, no unsafe cross-task
+  // data dependency) into single tasks to cut kernel-launch count and
+  // intermediate global-memory traffic. Off by default because fusing
+  // interleaves floating-point work of previously separate kernels, which
+  // can perturb numerics in FP-sensitive workloads.
+  bool kernel_fusion{false};
+
   // Mesh related.
   // MeshQuadrants options
   bool make_mesh_block_local{true};

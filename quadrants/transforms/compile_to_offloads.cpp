@@ -173,6 +173,17 @@ void compile_to_offloads(IRNode *ir,
 
   dump_ir("after_simplify_III");
 
+  // Fuse adjacent compatible offloaded tasks while they are still siblings in
+  // the top-level block (before the LLVM codegen's per-task split), so the
+  // fusion is visible to every backend. Restricted to non-autodiff kernels:
+  // fusing across AD-stack machinery is rejected by the legality analysis
+  // anyway, and reverse/forward-mode kernels are excluded wholesale here.
+  if (config.kernel_fusion && autodiff_mode == AutodiffMode::kNone) {
+    irpass::fuse_offloaded_kernels(ir, config);
+    print("Offloaded kernels fused");
+    irpass::analysis::verify_if_debug(ir, config);
+  }
+
   // Run the adstack-size pre-pass here, before the per-task split in `KernelCodeGen::compile_kernel_to_module`
   // and before `make_cpu_per_worker_range_for` in `offload_to_executable` rewrites user ranges into chunk
   // wrappers. The kernel IR still has every `OffloadedStmt` as a sibling in the top-level block, so the pre-

@@ -16,3 +16,4 @@ PER_ARCH(metal)   // Apple Metal
 PER_ARCH(opencl)  // OpenCL, N/A
 PER_ARCH(amdgpu)  // AMD GPU
 PER_ARCH(vulkan)  // Vulkan
+PER_ARCH(musa)    // Moore Threads MUSA

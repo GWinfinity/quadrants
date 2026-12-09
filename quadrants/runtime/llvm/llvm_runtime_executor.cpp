@@ -32,6 +32,13 @@
 #include "quadrants/rhi/amdgpu/amdgpu_context.h"
 #endif
 
+#include "quadrants/platform/musa/detect_musa.h"
+#include "quadrants/rhi/musa/musa_driver.h"
+#include "quadrants/rhi/musa/musa_device.h"
+#if defined(QD_WITH_MUSA)
+#include "quadrants/rhi/musa/musa_context.h"
+#endif
+
 namespace quadrants::lang {
 namespace {
 void assert_failed_host(const char *msg) {
@@ -80,6 +87,22 @@ LlvmRuntimeExecutor::LlvmRuntimeExecutor(CompileConfig &config, KernelProfilerBa
     }
 #else
     QD_WARN("Quadrants is not compiled with AMDGPU.");
+    config.arch = host_arch();
+#endif
+  } else if (config.arch == Arch::musa) {
+#if defined(QD_WITH_MUSA)
+    if (!is_musa_api_available()) {
+      QD_WARN("No MUSA API detected.");
+      config.arch = host_arch();
+    } else if (!MUSAContext::get_instance().detected()) {
+      QD_WARN("No MUSA device detected.");
+      config.arch = host_arch();
+    } else {
+      // MUSA runtime created successfully
+      use_device_memory_pool_ = false;
+    }
+#else
+    QD_WARN("Quadrants is not compiled with MUSA.");
     config.arch = host_arch();
 #endif
   }
@@ -160,6 +183,33 @@ LlvmRuntimeExecutor::LlvmRuntimeExecutor(CompileConfig &config, KernelProfilerBa
     device_ = std::make_shared<amdgpu::AmdgpuDevice>();
   }
 #endif
+#if defined(QD_WITH_MUSA)
+  else if (config.arch == Arch::musa) {
+    int num_SMs{1};
+    MUSADriver::get_instance().device_get_attribute(&num_SMs, MU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, nullptr);
+    int query_max_block_dim{1024};
+    MUSADriver::get_instance().device_get_attribute(&query_max_block_dim, MU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X, nullptr);
+    int query_max_block_per_sm{16};
+
+    if (config.max_block_dim == 0) {
+      config.max_block_dim = query_max_block_dim;
+    }
+
+    if (config.saturating_grid_dim == 0) {
+      config.saturating_grid_dim = num_SMs * query_max_block_per_sm * 2;
+    }
+    if (config.kernel_profiler) {
+      MUSAContext::get_instance().set_profiler(profiler);
+    } else {
+      MUSAContext::get_instance().set_profiler(nullptr);
+    }
+    MUSAContext::get_instance().set_debug(config.debug);
+    if (config.cuda_stack_limit != 0) {
+      MUSADriver::get_instance().context_set_limit(MU_LIMIT_STACK_SIZE, config.cuda_stack_limit);
+    }
+    device_ = std::make_shared<musa::MusaDevice>();
+  }
+#endif
   else {
     QD_NOT_IMPLEMENTED
   }
@@ -213,6 +263,12 @@ void LlvmRuntimeExecutor::synchronize() {
     AMDGPUDriver::get_instance().stream_synchronize(nullptr);
 #else
     QD_ERROR("No AMDGPU support");
+#endif
+  } else if (config_.arch == Arch::musa) {
+#if defined(QD_WITH_MUSA)
+    MUSADriver::get_instance().stream_synchronize(nullptr);
+#else
+    QD_ERROR("No MUSA support");
 #endif
   }
   fflush(stdout);

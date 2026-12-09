@@ -53,7 +53,7 @@ def test_scalar_field_copy_false(dtype):
     np.testing.assert_allclose(t.cpu().numpy(), expected)
 
 
-_TORCH_DEVICE_NAME = {qd.cuda: "cuda", qd.amdgpu: "cuda", qd.metal: "mps"}
+_TORCH_DEVICE_NAME = {qd.cuda: "cuda", qd.amdgpu: "cuda", qd.metal: "mps", qd.musa: "musa"}
 
 
 @test_utils.test(exclude=[qd.cpu])

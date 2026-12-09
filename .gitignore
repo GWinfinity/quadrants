@@ -1,6 +1,7 @@
 *.swp
 *.swo
 /.vs
+/.tools
 /.*_localrc
 /tags
 /Debug

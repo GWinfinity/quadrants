@@ -10,6 +10,7 @@
 #include "quadrants/common/task.h"
 #include "quadrants/math/math.h"
 #include "quadrants/platform/cuda/detect_cuda.h"
+#include "quadrants/platform/musa/detect_musa.h"
 #include "quadrants/program/py_print_buffer.h"
 #include "quadrants/python/exception.h"
 #include "quadrants/python/export.h"
@@ -117,6 +118,7 @@ void export_misc(nb::module_ &m) {
   m.def("toggle_python_print_buffer", [](bool opt) { py_cout.enabled = opt; });
   m.def("with_cuda", is_cuda_api_available);
   m.def("with_amdgpu", is_rocm_api_available);
+  m.def("with_musa", is_musa_api_available);
   // Return the active AMDGPU mcpu (e.g. ``"gfx1100"``, ``"gfx1011"``, ``"gfx940"``).  Exposed for diagnostics and
   // for tests that need to assert on the active target architecture (e.g. verifying that the LDS-based
   // ``permlane64`` software fallback is exercised on gfx10.x where the native instruction is unavailable).  Returns

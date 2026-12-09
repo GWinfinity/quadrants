@@ -58,8 +58,13 @@ bool arch_is_metal(Arch arch) {
   return arch == Arch::metal;
 }
 
+bool arch_is_musa(Arch arch) {
+  return arch == Arch::musa;
+}
+
 bool arch_uses_llvm(Arch arch) {
-  return (arch == Arch::x64 || arch == Arch::arm64 || arch == Arch::cuda || arch == Arch::amdgpu);
+  return (arch == Arch::x64 || arch == Arch::arm64 || arch == Arch::cuda || arch == Arch::amdgpu ||
+          arch == Arch::musa);
 }
 
 bool arch_is_gpu(Arch arch) {
@@ -89,6 +94,8 @@ int default_simd_width(Arch arch) {
     return 8;
   } else if (arch == Arch::cuda) {
     return 32;
+  } else if (arch == Arch::musa) {
+    return 32;
   } else if (arch == Arch::arm64) {
     return 4;
   } else {
@@ -102,6 +109,8 @@ int subgroup_size(Arch arch) {
     return kCudaWarpSize;
   } else if (arch == Arch::amdgpu) {
     return kAmdgpuWaveSize;
+  } else if (arch == Arch::musa) {
+    return kMusaSubgroupSize;
   }
   return 0;
 }

@@ -32,6 +32,7 @@ constexpr int quadrants_listgen_max_element_size = 1024;
 // In current version, only one dynamic instance is allowed.
 // TODO: remove the limit.
 constexpr std::size_t cuda_dynamic_shared_array_threshold_bytes = 49152;
+constexpr std::size_t musa_dynamic_shared_array_threshold_bytes = 49152;
 
 // use for auto mesh_local to determine shared-mem size per block (in bytes)
 // TODO: get this at runtime

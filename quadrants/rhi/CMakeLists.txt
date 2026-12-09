@@ -87,6 +87,11 @@ if(QD_WITH_LLVM)
         target_link_libraries(${QUADRANTS_DEVICE_API} PUBLIC amdgpu_rhi)
     endif()
 
+    if (QD_WITH_MUSA)
+        add_subdirectory(musa)
+        target_link_libraries(${QUADRANTS_DEVICE_API} PUBLIC musa_rhi)
+    endif()
+
     add_subdirectory(llvm)
     target_link_libraries(${QUADRANTS_DEVICE_API} PUBLIC llvm_rhi)
 endif()

@@ -127,6 +127,11 @@ amdgpu = _qd_core.amdgpu
 """
 # ----------------------
 
+musa = _qd_core.musa
+"""The MUSA backend.
+"""
+# ----------------------
+
 metal = _qd_core.metal
 """The Apple Metal backend.
 """
@@ -138,9 +143,9 @@ vulkan = _qd_core.vulkan
 # ----------------------
 
 
-gpu = [cuda, metal, vulkan, amdgpu]
+gpu = [cuda, metal, vulkan, amdgpu, musa]
 """A list of GPU backends supported on the current system.
-Currently contains 'cuda', 'metal', 'vulkan', 'amdgpu'.
+Currently contains 'cuda', 'metal', 'vulkan', 'amdgpu', 'musa'.
 
 When this is used, Quadrants automatically picks the matching GPU backend. If no
 GPU is detected, Quadrants falls back to the CPU backend.
@@ -807,6 +812,7 @@ def is_arch_supported(arch):
     arch_table = {
         cuda: _qd_core.with_cuda,
         amdgpu: _qd_core.with_amdgpu,
+        musa: _qd_core.with_musa,
         metal: _qd_core.with_metal,
         vulkan: _qd_core.with_vulkan,
         cpu: lambda: True,

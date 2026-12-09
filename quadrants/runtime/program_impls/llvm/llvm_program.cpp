@@ -20,6 +20,10 @@
 #include "quadrants/codegen/amdgpu/codegen_amdgpu.h"
 #include "quadrants/runtime/amdgpu/kernel_launcher.h"
 #endif
+#if defined(QD_WITH_MUSA)
+#include "quadrants/codegen/musa/codegen_musa.h"
+#include "quadrants/runtime/musa/kernel_launcher.h"
+#endif
 
 #include "quadrants/codegen/llvm/kernel_compiler.h"
 #include "quadrants/codegen/llvm/compiled_kernel_data.h"
@@ -103,6 +107,10 @@ std::unique_ptr<KernelLauncher> LlvmProgramImpl::make_kernel_launcher() {
   } else if (config->arch == Arch::amdgpu) {
 #if defined(QD_WITH_AMDGPU)
     return std::make_unique<amdgpu::KernelLauncher>(std::move(cfg));
+#endif
+  } else if (config->arch == Arch::musa) {
+#if defined(QD_WITH_MUSA)
+    return std::make_unique<musa::KernelLauncher>(std::move(cfg));
 #endif
   }
 

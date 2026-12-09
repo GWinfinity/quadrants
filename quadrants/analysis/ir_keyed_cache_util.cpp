@@ -43,6 +43,7 @@ static std::vector<std::uint8_t> serialize_compile_config_for_ir_keyed_cache(con
   serializer(config.external_optimization_level);
   serializer(config.move_loop_invariant_outside_if);
   serializer(config.demote_dense_struct_fors);
+  serializer(config.kernel_fusion);
   serializer(config.advanced_optimization);
   serializer(config.constant_folding);
   serializer(config.kernel_profiler);

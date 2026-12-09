@@ -1,0 +1,240 @@
+// This was copy and hacked from kernel_compilation_manager.cpp
+// It is used to manage the compilation and caching of MUSA binary kernels
+
+#include <fstream>
+
+#include "picosha2.h"
+
+#include "quadrants/codegen/compiled_kernel_data.h"
+#include "quadrants/util/ir_keyed_cache.h"
+#include "quadrants/util/environ_config.h"
+
+#include "quadrants/runtime/musa/binary_cache.h"
+
+namespace quadrants::lang {
+
+namespace ir_keyed_cache {
+
+constexpr char kMusaBinaryCacheFilenameExt[] = "binary";
+
+template <>
+struct CacheCleanerUtils<MusaBinaryCacheAllData> {
+  using MetadataType = MusaBinaryCacheAllData;
+
+  // To save metadata as file
+  static bool save_metadata(const CacheCleanerConfig &config, const MetadataType &data) {
+    write_to_binary_file(data, quadrants::join_path(config.path, config.metadata_filename));
+    return true;
+  }
+
+  static bool save_debugging_metadata(const CacheCleanerConfig &config, const MetadataType &data) {
+    return true;
+  }
+
+  // To get cache files name
+  static std::vector<std::string> get_cache_files(const CacheCleanerConfig &config, const WrappedMusaBinary &wrappedMusa) {
+    auto fn = fmt::format(MusaBinaryCache::kCacheFilenameFormat, wrappedMusa.metadata.cache_key);
+    return {fn};
+  }
+
+  // To remove other files except cache files and offline cache metadta files
+  static void remove_other_files(const CacheCleanerConfig &config) {
+    // Do nothing
+  }
+
+  // To check if a file is cache file
+  static bool is_valid_cache_file(const CacheCleanerConfig &config, const std::string &name) {
+    std::string ext = filename_extension(name);
+    return ext == kMusaBinaryCacheFilenameExt;
+  }
+};
+
+}  // namespace ir_keyed_cache
+
+MusaBinaryCache::MusaBinaryCache(const Config config, const CompileConfig &compile_config, int compute_capability)
+    : config_(std::move(config)),
+      compile_config_(compile_config),
+      compute_capability_(compute_capability),
+      cache_dir_(join_path(config_.offline_cache_path, fmt::format("musa_cache_sm_{}", compute_capability_))) {
+  QD_DEBUG("Create musabinarycache with offline_cache_file_path = {}", this->cache_dir_);
+  if (get_cache_mode(compile_config_) != MusaCacheMode::MusaMemAndDiskCache) {
+    return;
+  }
+  auto filepath = join_path(this->cache_dir_, kMetadataFilename);
+  auto lock_path = join_path(this->cache_dir_, kMetadataLockName);
+  if (path_exists(filepath)) {
+    if (lock_with_file(lock_path)) {
+      auto _ = make_unlocker(lock_path);
+      ir_keyed_cache::load_metadata_with_checking(cached_all_data_, filepath);
+    } else {
+      QD_WARN("Lock {} failed. Please run 'qd cache clean -p {}' and try again.", lock_path, this->cache_dir_);
+    }
+  }
+}
+
+void MusaBinaryCache::dump() {
+  if (wrapped_by_key_.empty()) {
+    return;
+  }
+  if (get_cache_mode(compile_config_) != MusaCacheMode::MusaMemAndDiskCache) {
+    wrapped_by_key_.clear();
+    return;
+  }
+
+  QD_DEBUG("Dumping {} cached kernels to disk", wrapped_by_key_.size());
+
+  quadrants::create_directories(cache_dir_);
+  auto filepath = join_path(cache_dir_, kMetadataFilename);
+  auto lock_path = join_path(cache_dir_, kMetadataLockName);
+
+  if (!lock_with_file(lock_path)) {
+    QD_WARN("Lock {} failed. Please run 'qd cache clean -p {}' and try again.", lock_path, cache_dir_);
+    wrapped_by_key_.clear();  // Ignore the caching kernels
+    return;
+  }
+
+  auto _ = make_unlocker(lock_path);
+  MusaBinaryCacheAllData data;
+  data.version[0] = QD_VERSION_MAJOR;
+  data.version[1] = QD_VERSION_MINOR;
+  data.version[2] = QD_VERSION_PATCH;
+  auto &dataWrapperByCacheKey = data.dataWrapperByCacheKey;
+  // Load old cached data
+  ir_keyed_cache::load_metadata_with_checking(data, filepath);
+  // Update the cached data
+  for (const auto *e : updated_data_) {
+    auto iter = dataWrapperByCacheKey.find(e->metadata.cache_key);
+    if (iter != dataWrapperByCacheKey.end()) {
+      iter->second.metadata.last_used_at = e->metadata.last_used_at;
+    }
+  }
+  // Add new data
+  for (auto &[kernel_key, wrapped] : wrapped_by_key_) {
+    if (wrapped.metadata.cache_mode == MusaCacheMode::MusaMemAndDiskCache) {
+      auto [iter, ok] = dataWrapperByCacheKey.insert({kernel_key, std::move(wrapped)});
+      QD_ASSERT(!ok || iter->second.metadata.size == 0);
+    }
+  }
+  wrapped_by_key_.clear();
+  // Dump cached CompiledKernelData to disk
+  for (auto &[_, k] : dataWrapperByCacheKey) {
+    if (!k.binary.has_value()) {
+      QD_TRACE("MUSA binary for cache_key {} is not set, skipping dump", k.metadata.cache_key);
+      continue;
+    }
+    QD_TRACE("Dumping MUSA binary for cache_key {}", k.metadata.cache_key);
+    auto cache_filename = make_filename(k.metadata.cache_key);
+    std::ofstream fs{cache_filename, std::ios::out | std::ios::binary};
+    QD_ASSERT(fs.is_open());
+    fs << k.binary.value();
+    QD_ASSERT(!!fs);
+    k.metadata.size = fs.tellp();
+    data.size += k.metadata.size;
+  }
+  // Dump offline cache metadata
+  if (!dataWrapperByCacheKey.empty()) {
+    write_to_binary_file(data, filepath);
+  }
+}
+
+void MusaBinaryCache::clean_offline_cache(ir_keyed_cache::CleanCachePolicy policy,
+                                   int max_bytes,
+                                   double cleaning_factor) const {
+  using CacheCleaner = ir_keyed_cache::CacheCleaner<MusaBinaryCacheAllData>;
+  ir_keyed_cache::CacheCleanerConfig config;
+  config.path = cache_dir_;
+  config.policy = policy;
+  config.cleaning_factor = cleaning_factor;
+  config.max_size = max_bytes;
+  config.metadata_filename = kMetadataFilename;
+  config.debugging_metadata_filename = "";
+  config.metadata_lock_name = kMetadataLockName;
+  CacheCleaner::run(config);
+}
+
+std::string MusaBinaryCache::make_filename(const std::string &kernel_key) const {
+  return join_path(cache_dir_, fmt::format(kCacheFilenameFormat, kernel_key));
+}
+
+std::string MusaBinaryCache::make_cache_key(const std::string &llvm_ir, bool use_fast_math) const {
+  picosha2::hash256_one_by_one hasher;
+  std::string fast_math_str = use_fast_math ? "1" : "0";
+  std::string sm_version_str = std::to_string(compute_capability_);
+  hasher.process(sm_version_str.begin(), sm_version_str.end());
+  hasher.process(fast_math_str.begin(), fast_math_str.end());
+  hasher.process(llvm_ir.begin(), llvm_ir.end());
+  hasher.finish();
+
+  auto res = picosha2::get_hash_hex_string(hasher);
+  res.insert(res.begin(), 'T');  // The key must start with a letter
+  return res;
+}
+
+std::optional<std::string> MusaBinaryCache::try_load_cached(const std::string &cache_key, MusaCacheMode cache_mode) {
+  {
+    // Find in memory-cache
+    const auto &kernels = wrapped_by_key_;
+    auto iter = kernels.find(cache_key);
+    if (iter != kernels.end()) {
+      return iter->second.binary;
+    }
+  }
+  // Find in disk-cache
+  if (cache_mode == MusaCacheMode::MusaMemAndDiskCache) {
+    auto &dataWrapperByCacheKey = cached_all_data_.dataWrapperByCacheKey;
+    auto iter = dataWrapperByCacheKey.find(cache_key);
+    if (iter != dataWrapperByCacheKey.end()) {
+      auto &k = iter->second;
+      QD_DEBUG("Found in cache (key='{}')", cache_key);
+      if (k.binary.has_value()) {
+        return k.binary;
+      }
+      // If the MUSA binary is not in memory, try to load it from disk
+      std::optional<std::string> binary = load_data_from_disk(cache_key);
+      k.binary = binary;
+      return binary;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> MusaBinaryCache::load_data_from_disk(const std::string &cache_key) {
+  const auto filename = make_filename(cache_key);
+  if (std::ifstream ifs(filename, std::ios::in | std::ios::binary); ifs.is_open()) {
+    std::string binary = std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    if (!ifs) {
+      QD_WARN(fmt::format("Failed to read MUSA binary from file {}: {}", filename, std::strerror(errno)));
+      return std::nullopt;
+    }
+    QD_DEBUG("Loaded MUSA binary from file {} (size: {} bytes)", filename, binary.size());
+    if (binary.empty()) {
+      QD_WARN(fmt::format("MUSA binary file {} is empty", filename));
+      return std::nullopt;
+    }
+    return binary;
+  }
+  QD_WARN(fmt::format("Failed to load binary file {}: {}", filename, std::strerror(errno)));
+  return std::nullopt;
+}
+
+void MusaBinaryCache::store_binary(const std::string &cache_key, const std::string &binary) {
+  QD_DEBUG("Store MUSA binary for cache_key {}", cache_key);
+  WrappedMusaBinary k;
+  k.binary = binary;
+  k.metadata.cache_key = cache_key;
+  k.metadata.created_at = k.metadata.last_used_at = std::time(nullptr);
+  k.metadata.size = 0;  // Populate `size` within the MusaBinaryCache::dump()
+  k.metadata.cache_mode = get_cache_mode(compile_config_);
+  wrapped_by_key_[cache_key] = std::move(k);
+}
+
+std::optional<std::string> MusaBinaryCache::load_binary(const std::string &cache_key) {
+  auto cache_mode = get_cache_mode(compile_config_);
+  return try_load_cached(cache_key, cache_mode);
+}
+
+MusaCacheMode MusaBinaryCache::get_cache_mode(const CompileConfig &compile_config) {
+  return compile_config.offline_cache ? MusaCacheMode::MusaMemAndDiskCache : MusaCacheMode::MusaMemCache;
+}
+
+}  // namespace quadrants::lang

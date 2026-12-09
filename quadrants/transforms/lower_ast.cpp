@@ -31,6 +31,10 @@ class LowerAST : public IRVisitor {
  private:
   Stmt *capturing_loop_;
   std::unordered_set<Stmt *> detected_fors_with_break_;
+  // Maps a range-for that was kept (instead of lowered to a while) because it
+  // contains `break` to the per-iteration break-flag alloca used to implement
+  // that break.
+  std::unordered_map<Stmt *, Stmt *> loop_break_flags_;
   Block *current_block_;
   int current_block_depth_;
   // Graph-region of the frontend statement currently being lowered. Copied into every FlattenContext
@@ -149,10 +153,24 @@ class LowerAST : public IRVisitor {
   }
 
   void visit(FrontendBreakStmt *stmt) override {
-    auto while_stmt = capturing_loop_->as<WhileStmt>();
     VecStatement stmts;
-    auto const_true = stmts.push_back<ConstStmt>(TypedConstant((int32)0));
-    stmts.push_back<WhileControlStmt>(while_stmt->mask, const_true);
+    if (auto *while_stmt = capturing_loop_->cast<WhileStmt>()) {
+      auto const_true = stmts.push_back<ConstStmt>(TypedConstant((int32)0));
+      stmts.push_back<WhileControlStmt>(while_stmt->mask, const_true);
+    } else if (auto *for_stmt = capturing_loop_->cast<RangeForStmt>()) {
+      // Range-for with break: use the per-loop break flag and a continue to
+      // skip the rest of this iteration and all later iterations.
+      auto it = loop_break_flags_.find(for_stmt);
+      if (it == loop_break_flags_.end()) {
+        QD_ERROR("break is not supported in this kind of loop for now.");
+      }
+      auto break_flag = it->second;
+      auto one = stmts.push_back<ConstStmt>(TypedConstant((int32)1));
+      stmts.push_back<LocalStoreStmt>(break_flag, one);
+      stmts.push_back<ContinueStmt>();
+    } else {
+      QD_NOT_IMPLEMENTED;
+    }
     stmt->parent->replace_with(stmt, std::move(stmts));
   }
 
@@ -315,42 +333,51 @@ class LowerAST : public IRVisitor {
         new_for->body->local_var_to_stmt[stmt->loop_var_ids[0]] = new_for->body->statements[0].get();
         fctx.push_back(std::move(new_for));
       } else {
-        // transform into a structure as
-        // i = begin - 1; while (1) { i += 1; if (i >= end) break; original
-        // body; }
-        fctx.push_back<AllocaStmt>(PrimitiveType::i32);
-        auto loop_var = fctx.back_stmt();
-        stmt->parent->local_var_to_stmt[stmt->loop_var_ids[0]] = loop_var;
-        auto const_one = fctx.push_back<ConstStmt>(TypedConstant((int32)1));
-        auto begin_minus_one = fctx.push_back<BinaryOpStmt>(BinaryOpType::sub, begin_stmt, const_one);
-        fctx.push_back<LocalStoreStmt>(loop_var, begin_minus_one);
-        auto loop_var_addr = loop_var->as<AllocaStmt>();
-        VecStatement load_and_compare;
-        auto loop_var_load_stmt = load_and_compare.push_back<LocalLoadStmt>(loop_var_addr);
-        auto loop_var_add_one =
-            load_and_compare.push_back<BinaryOpStmt>(BinaryOpType::add, loop_var_load_stmt, const_one);
+        // Range-for with break: keep it as a RangeForStmt and use a break_flag
+        // plus a generated `continue` to skip the remaining iterations.  The loop
+        // variable is snapshotted into an alloca so it remains usable after the
+        // loop, matching the old while-loop lowering.
+        auto &&new_for = std::make_unique<RangeForStmt>(begin_stmt, end_stmt, std::move(stmt->body),
+                                                        stmt->is_bit_vectorized, stmt->num_cpu_threads, stmt->block_dim,
+                                                        stmt->strictly_serialized, /*range_hint=*/"",
+                                                        /*loop_name=*/stmt->loop_name);
+        new_for->stream_parallel_group_id = stmt->stream_parallel_group_id;
+        new_for->graph_parallel_region_id = stmt->graph_parallel_region_id;
+        new_for->checkpoint_id = stmt->checkpoint_id;
+        new_for->graph_do_while_level_id = stmt->graph_do_while_level_id;
+        new_for->body->insert(std::make_unique<LoopIndexStmt>(new_for.get(), 0), 0);
+        auto *loop_index = new_for->body->statements[0].get();
 
-        auto cond_stmt = load_and_compare.push_back<BinaryOpStmt>(BinaryOpType::cmp_lt, loop_var_add_one, end_stmt);
+        // Snapshot alloca so the loop variable can be read after the loop.
+        auto snapshot_alloca = std::make_unique<AllocaStmt>(PrimitiveType::i32);
+        auto *snapshot_ptr = snapshot_alloca.get();
+        fctx.push_back(std::move(snapshot_alloca));
+        stmt->parent->local_var_to_stmt[stmt->loop_var_ids[0]] = snapshot_ptr;
 
-        auto &&new_while = std::make_unique<WhileStmt>(std::move(stmt->body));
-        auto mask = std::make_unique<AllocaStmt>(PrimitiveType::i32);
-        new_while->mask = mask.get();
+        // Break flag: once set, the rest of this and all future iterations are skipped.
+        auto break_flag_alloca = std::make_unique<AllocaStmt>(PrimitiveType::i32);
+        auto *break_flag_ptr = break_flag_alloca.get();
+        fctx.push_back(std::move(break_flag_alloca));
+        auto *zero = fctx.push_back<ConstStmt>(TypedConstant((int32)0));
+        fctx.push_back<LocalStoreStmt>(break_flag_ptr, zero);
+        loop_break_flags_[new_for.get()] = break_flag_ptr;
 
-        // insert break
-        load_and_compare.push_back<WhileControlStmt>(new_while->mask, cond_stmt);
-        load_and_compare.push_back<LocalStoreStmt>(loop_var, loop_var_add_one);
-        auto &stmts = new_while->body;
-        for (int i = 0; i < (int)load_and_compare.size(); i++) {
-          stmts->insert(std::move(load_and_compare[i]), i);
-        }
+        // Prologue inside the loop body:
+        //   if break_flag: continue
+        //   snapshot = i
+        VecStatement prologue;
+        auto *break_load = prologue.push_back<LocalLoadStmt>(break_flag_ptr);
+        break_load->ret_type = break_flag_ptr->ret_type.ptr_removed();
+        auto *break_cond = prologue.push_back<BinaryOpStmt>(BinaryOpType::cmp_ne, break_load, zero);
+        auto *skip_if = prologue.push_back<IfStmt>(break_cond);
+        auto skip_body = std::make_unique<Block>();
+        skip_body->set_parent_stmt(skip_if);
+        skip_body->push_back<ContinueStmt>();
+        skip_if->set_true_statements(std::move(skip_body));
+        prologue.push_back<LocalStoreStmt>(snapshot_ptr, loop_index);
 
-        stmt->insert_before_me(std::make_unique<AllocaStmt>(PrimitiveType::i32));
-        auto &&const_stmt = std::make_unique<ConstStmt>(TypedConstant((int32)0xFFFFFFFF));
-        auto const_stmt_ptr = const_stmt.get();
-        stmt->insert_before_me(std::move(mask));
-        stmt->insert_before_me(std::move(const_stmt));
-        stmt->insert_before_me(std::make_unique<LocalStoreStmt>(new_while->mask, const_stmt_ptr));
-        fctx.push_back(std::move(new_while));
+        new_for->body->insert(std::move(prologue), 1);
+        fctx.push_back(std::move(new_for));
       }
     }
     auto pfor = fctx.stmts.back().get();

@@ -192,6 +192,10 @@ if (QD_WITH_AMDGPU)
     set(AMDGPU_ARCH "amdgpu")
 endif()
 
+if (QD_WITH_MUSA)
+    set(MUSA_ARCH "musa")
+endif()
+
 if (QD_WITH_LLVM)
     # Setup CLANG_EXECUTABLE
     if (CLANG_EXECUTABLE)

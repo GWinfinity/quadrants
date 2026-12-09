@@ -87,7 +87,7 @@ import quadrants as qd
 
 qd.init(arch=qd.gpu)
 ```
-The `arch` parameter lets you choose between `gpu`, `cpu`, `metal`, `cuda`, `vulkan`, `amdgpu`, `x64`, `arm64`.
+The `arch` parameter lets you choose between `gpu`, `cpu`, `metal`, `cuda`, `vulkan`, `amdgpu`, `musa`, `x64`, `arm64`.
 - using `qd.gpu` will use the first GPU it finds
 
 We'll also need to create a quadrants ndarray:

@@ -47,6 +47,13 @@ Number of host threads used to compile a single kernel's internal tasks in paral
 
 Default `False`. Some kernel arguments make Quadrants compile a separate, specialized copy of the kernel for each distinct *value* it sees (rather than one copy per distinct *type*) - notably a plain Python `float` passed as a `qd.Template` argument, or a [`Final[float]`](./compound_types.md#compile-time-constant-fields-typingfinal) field on a dataclass argument. Because two floats are rarely exactly equal, letting a `float` drive this per-value specialization can quietly recompile the kernel on almost every launch and inflate both compile time and on-disk cache size. Set `raise_on_templated_floats=True` to make Quadrants raise an error whenever a `float` value would be used this way, turning that silent trap into an explicit failure; leave it at the default `False` to allow float-valued templates.
 
+### `kernel_fusion`
+
+Whether to run the experimental kernel-fusion pass, which merges adjacent, compatible offloaded tasks of a kernel into single device launches (e.g. two back-to-back `for i in range(n)` loops become one). Default `False` (opt-in). Fusing cuts kernel-launch count and intermediate global-memory traffic. The pass is conservative: it only merges tasks with identical launch configuration and loop bounds, and refuses when it cannot prove the absence of cross-iteration data dependencies. Caveats:
+
+- Fusing interleaves the floating-point work of previously separate kernels, which can perturb numerics in FP-sensitive workloads (e.g. iterative constraint solvers). Validate numerical parity for your workload before enabling in production.
+- Kernels compiled for autodiff (reverse/forward mode) are never fused.
+
 ## Reverse-mode autodiff
 
 See [Autodiff](./autodiff.md) for the reverse-mode pipeline overview.
@@ -120,7 +127,7 @@ Per-backend support:
 |---------|--------------------|
 | CPU | with `check_out_of_bound=True` or `debug=True` |
 | CUDA | with `check_out_of_bound=True` or `debug=True` |
-| AMDGPU | with `check_out_of_bound=True` or `debug=True` |
+| AMDGPU | with `check_out_of_bound=True` or `debug=True` |`r`n| MUSA | with `check_out_of_bound=True` or `debug=True` |
 | Metal | never (no in-kernel assertion mechanism) |
 | Vulkan | never (no in-kernel assertion mechanism) |
 

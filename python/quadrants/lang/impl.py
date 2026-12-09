@@ -1409,6 +1409,8 @@ def get_max_shared_memory_bytes(*, is_lowerbound_ok):
     arch = current_cfg().arch
     if arch == _qd_core.cuda:
         return _qd_core.query_int64("cuda_max_shared_memory_bytes")
+    if arch == _qd_core.musa:
+        return _qd_core.query_int64("musa_max_shared_memory_bytes")
     if is_lowerbound_ok:
         if arch == _qd_core.host_arch():  # CPU backend matching host's hardware
             # CPU backend does not support shared memory.

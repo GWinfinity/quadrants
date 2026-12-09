@@ -21,6 +21,11 @@ std::unique_ptr<JITSession> create_llvm_jit_session_cuda(QuadrantsLLVMContext *t
 std::unique_ptr<JITSession> create_llvm_jit_session_amdgpu(QuadrantsLLVMContext *tlctx,
                                                            const CompileConfig &config,
                                                            Arch arch);
+
+std::unique_ptr<JITSession> create_llvm_jit_session_musa(QuadrantsLLVMContext *tlctx,
+                                                         const CompileConfig &config,
+                                                         Arch arch,
+                                                         ProgramImpl *program_impl);
 #endif
 
 JITSession::JITSession(QuadrantsLLVMContext *tlctx, const CompileConfig &config) : tlctx_(tlctx), config_(config) {
@@ -42,6 +47,12 @@ std::unique_ptr<JITSession> JITSession::create(QuadrantsLLVMContext *tlctx,
   } else if (arch == Arch::amdgpu) {
 #ifdef QD_WITH_AMDGPU
     return create_llvm_jit_session_amdgpu(tlctx, config, arch);
+#else
+    QD_NOT_IMPLEMENTED
+#endif
+  } else if (arch == Arch::musa) {
+#if defined(QD_WITH_MUSA)
+    return create_llvm_jit_session_musa(tlctx, config, arch, program_impl);
 #else
     QD_NOT_IMPLEMENTED
 #endif

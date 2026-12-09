@@ -14,6 +14,11 @@
 #include "quadrants/rhi/cuda/cuda_device.h"
 #endif
 
+#ifdef QD_WITH_MUSA
+#include "quadrants/rhi/musa/musa_driver.h"
+#include "quadrants/rhi/musa/musa_device.h"
+#endif
+
 #if defined(QD_PLATFORM_UNIX)
 #include <sys/mman.h>
 #else
@@ -62,6 +67,18 @@ void *DeviceMemoryPool::allocate_driver_memory(std::size_t size, bool managed) {
 #else
     QD_NOT_IMPLEMENTED;
 #endif
+  } else if (arch_ == Arch::musa) {
+#if QD_WITH_MUSA
+    if (!managed) {
+      MUSADriver::get_instance().malloc(&ptr, size);
+    } else {
+      // MUSA managed memory attachment flag is assumed to match CUDA's global
+      // attachment value (0x1) until the SDK documents otherwise.
+      MUSADriver::get_instance().malloc_managed(&ptr, size, 0x1);
+    }
+#else
+    QD_NOT_IMPLEMENTED;
+#endif
   } else if (arch_ == Arch::amdgpu) {
 #if QD_WITH_AMDGPU
     if (!managed) {
@@ -83,6 +100,12 @@ void DeviceMemoryPool::deallocate_driver_memory(void *ptr) {
   if (arch_ == Arch::cuda) {
 #if QD_WITH_CUDA
     CUDADriver::get_instance().mem_free(ptr);
+#else
+    QD_NOT_IMPLEMENTED;
+#endif
+  } else if (arch_ == Arch::musa) {
+#if QD_WITH_MUSA
+    MUSADriver::get_instance().mem_free(ptr);
 #else
     QD_NOT_IMPLEMENTED;
 #endif

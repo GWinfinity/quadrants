@@ -25,6 +25,8 @@ bool arch_is_amdgpu(Arch arch);
 
 bool arch_is_metal(Arch arch);
 
+bool arch_is_musa(Arch arch);
+
 bool arch_uses_llvm(Arch arch);
 
 bool arch_is_gpu(Arch arch);
@@ -44,6 +46,7 @@ int default_simd_width(Arch arch);
 // into the IR-keyed cache key so cached kernels invalidate if this constant ever changes.
 constexpr int kCudaWarpSize = 32;
 constexpr int kAmdgpuWaveSize = 64;
+constexpr int kMusaSubgroupSize = 32;
 
 int subgroup_size(Arch arch);
 

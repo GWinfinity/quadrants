@@ -76,6 +76,7 @@ All of these are fields of `CompileConfig` (the Quadrants compiler-configuration
 | `advanced_optimization` | `True` | The fixed-point simplify loop above. Set to `False` to run just a single basic cleanup pass instead - much faster to compile, much less optimized. |
 | `constant_folding` | `True` | Enables the constant-folding pass. |
 | `fast_math` | `True` | Allows IEEE-relaxed floating-point rewrites (e.g. fusing a multiply and add). Covered in [qd.init options](./init_options.md#fast_math). |
+| `kernel_fusion` | `False` | Merges adjacent, compatible offloaded tasks into single device launches. Experimental and opt-in; see [qd.init options](./init_options.md#kernel_fusion). |
 
 For everyday use, leave them at their defaults - they are the best-supported and most reliable configuration. The most common deliberate change is `cfg_optimization=False` when iterating on a kernel whose compile time is in your way.
 

@@ -15,6 +15,14 @@ namespace irpass {
 
 void auto_diff(IRNode *root, const CompileConfig &config, AutodiffMode autodiff_mode, bool use_stack) {
   QD_AUTO_PROF;
+  if (autodiff_mode == AutodiffMode::kReverse || autodiff_mode == AutodiffMode::kForward) {
+    // Lower `continue` in differentiable loops into structured `if` guards so
+    // that the downstream AD transform can handle it.  This is needed for both
+    // reverse and forward mode because both inherit the same rejection in
+    // ADTransform.
+    irpass::lower_continue_for_autodiff(root);
+    type_check(root, config);
+  }
   if (autodiff_mode == AutodiffMode::kReverse) {
     if (auto *root_block = root->cast<Block>()) {
       // Top-level range-fors at the kernel root become the offload-level loop. Walk each direct child once and refuse

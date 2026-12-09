@@ -36,6 +36,9 @@
 
 #if defined(QD_WITH_CUDA)
 #include "quadrants/rhi/cuda/cuda_context.h"
+#if defined(QD_WITH_MUSA)
+#include "quadrants/rhi/musa/musa_context.h"
+#endif
 #endif
 
 namespace quadrants {
@@ -306,6 +309,8 @@ void export_lang(nb::module_ &m) {
               "Fuse consecutive stores to quantized (bit-packed) fields.")
       .def_rw("quant_opt_atomic_demotion", &CompileConfig::quant_opt_atomic_demotion,
               "Demote atomics to plain read-modify-write on quantized fields when safe.")
+      .def_rw("kernel_fusion", &CompileConfig::kernel_fusion,
+              "Fuse adjacent compatible offloaded tasks into a single kernel. Experimental and opt-in.")
       .def_rw("make_mesh_block_local", &CompileConfig::make_mesh_block_local,
               "Enable the block-local optimization for MeshQuadrants attributes. CUDA only (the pass runs only when "
               "arch is CUDA).")
@@ -1080,6 +1085,12 @@ void export_lang(nb::module_ &m) {
     } else if (key == "cuda_max_shared_memory_bytes") {
 #if defined(QD_WITH_CUDA)
       return static_cast<int64_t>(CUDAContext::get_instance().get_max_shared_memory_bytes());
+#else
+      QD_NOT_IMPLEMENTED
+#endif
+    } else if (key == "musa_max_shared_memory_bytes") {
+#if defined(QD_WITH_MUSA)
+      return static_cast<int64_t>(MUSAContext::get_instance().get_max_shared_memory_bytes());
 #else
       QD_NOT_IMPLEMENTED
 #endif
